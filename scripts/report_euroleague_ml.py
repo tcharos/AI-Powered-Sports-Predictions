@@ -176,6 +176,8 @@ def main():
     P('')
     if s.empty:
         P('No games with a prediction, a result and a real moneyline price.')
+        out['verdict'] = 'not judged: no games yet'
+        P(f'   VERDICT: {out["verdict"]}.')
     else:
         P(f'1. PREDICTION SKILL — {len(s)} games {s.date.min()} .. {s.date.max()}, '
           f'every game with a prediction, a result and a real moneyline price')

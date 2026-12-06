@@ -28,6 +28,9 @@ from sports_config import (
 # implementation is wired; live blueprint isn't registered.
 from betting_backend import VirtualBettingBackend, make_bet_id
 
+# One-shot dated checks the server runs by itself (shown on the landing page).
+import scheduled_checks
+
 # In-UI docs renderer — converts the Markdown source under docs/ to HTML
 # on demand for the 📚 Docs nav menu. Source files stay in Markdown.
 import markdown as _md
@@ -3201,7 +3204,8 @@ def landing():
         bets_dir = sport.get('bets_dir')
         if bets_dir:
             sport_summaries[sport['slug']] = compute_sport_summary(bets_dir)['totals']
-    return render_template('landing.html', sport_summaries=sport_summaries)
+    return render_template('landing.html', sport_summaries=sport_summaries,
+                           scheduled_checks=scheduled_checks.summary())
 
 
 # --- Actions page: every sport's pipelines in one place --------------------
@@ -3587,5 +3591,7 @@ if __name__ == '__main__':
     # Autonomous auto-cashout loop (executes server-side, no browser needed).
     import threading
     threading.Thread(target=_auto_cashout_scheduler, daemon=True).start()
+    # One-shot dated checks (web_ui/scheduled_checks.py), e.g. January 2027's.
+    threading.Thread(target=scheduled_checks.loop, args=(TASKS,), daemon=True).start()
     # Disable debug for performance
     app.run(debug=False, port=5001, host='0.0.0.0')

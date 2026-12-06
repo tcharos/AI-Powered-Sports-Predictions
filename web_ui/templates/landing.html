@@ -142,6 +142,47 @@
         </div>
         {% endif %}
 
+        {% if scheduled_checks %}
+        <div class="card mt-4">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <h6 class="mb-0">🗓️ Scheduled checks</h6>
+                <small class="text-muted">run by the server on their due date</small>
+            </div>
+            <ul class="list-group list-group-flush">
+                {% for job in scheduled_checks %}
+                <li class="list-group-item">
+                    <div class="d-flex justify-content-between align-items-center">
+                        <strong>{{ job.title }}</strong>
+                        {% if job.status == 'done' %}
+                        <span class="badge bg-success">done {{ job.finished }}</span>
+                        {% elif job.status == 'running' %}
+                        <span class="badge bg-info">running</span>
+                        {% elif job.status == 'failed' %}
+                        <span class="badge bg-danger">failed {{ job.finished }} ·
+                            {{ 'retries in 24h' if job.attempts < job.max_attempts else 'no retries left' }}</span>
+                        {% else %}
+                        <span class="badge bg-secondary">due {{ job.due }}</span>
+                        {% endif %}
+                    </div>
+                    {% for step in job.steps %}
+                    <div class="small mt-1">
+                        {{ step.label }}{% if step.verdict %}: <span class="fw-semibold">{{ step.verdict }}</span>{% endif %}
+                        {% if step.report_text %}
+                        <details>
+                            <summary class="text-muted">report · <code>{{ step.report }}</code></summary>
+                            <pre class="small mb-0 mt-1">{{ step.report_text }}</pre>
+                        </details>
+                        {% elif step.log and job.status == 'failed' %}
+                        <div class="text-muted">log: <code>{{ step.log }}</code></div>
+                        {% endif %}
+                    </div>
+                    {% endfor %}
+                </li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+
         <div class="text-center mt-5">
             <p class="text-muted small">
                 Adding a new sport: create a Flask blueprint at <code>web_ui/&lt;sport&gt;/routes.py</code>,
