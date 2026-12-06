@@ -6,7 +6,8 @@ import json
 import os
 import datetime
 from feature_engineering import (FeatureEngineer, FORM_WINDOWS,
-                                 H2H_FEATURES, h2h_features)
+                                 H2H_FEATURES, h2h_features,
+                                 OU_PRICE_FEATURE, implied_over)
 from entity_resolver import EntityResolver
 from data_loader import DataLoader
 from football_data_leagues import league_country
@@ -573,10 +574,25 @@ class MatchPredictor:
             pred_1x2_label = ['Home', 'Draw', 'Away'][pred_1x2_idx]
             conf_1x2 = probs_1x2[pred_1x2_idx]
             
+            # O/U 2.5 odds as scraped. Parsed before the O/U prediction because
+            # the O/U head takes the devigged price as a feature (IP_Over); the
+            # 0.0 fallbacks are only for the EV/Kelly sums further down.
+            try:
+                ov_str = match.get('over_2_5', '0.0')
+                un_str = match.get('under_2_5', '0.0')
+                ov_val = float(ov_str.replace(',', '.')) if ov_str and ov_str != '-' else 0.0
+                un_val = float(un_str.replace(',', '.')) if un_str and un_str != '-' else 0.0
+            except:
+                ov_val, un_val = 0.0, 0.0
+
             # O/U
             # Add OU specific features
             input_row['H_form_ou'] = h_stats['form_ou']
             input_row['A_form_ou'] = a_stats['form_ou']
+            # Same helper FeatureEngineer uses in training; NaN (no O/U price
+            # scraped) takes the branch the model learned for leagues without
+            # O/U odds.
+            input_row[OU_PRICE_FEATURE] = implied_over(ov_val, un_val)
             input_df_ou = pd.DataFrame([input_row])
             input_df_ou['league_cat'] = self._as_league_category(input_df_ou['league_cat'])
             self._require_features(input_df_ou, self.features_ou, 'ou')
@@ -608,15 +624,6 @@ class MatchPredictor:
                 probs_ou, league_name, self.calibration_data,
                 enabled=self.use_league_calibration)
 
-            # Extract O/U Odds
-            try:
-                ov_str = match.get('over_2_5', '0.0')
-                un_str = match.get('under_2_5', '0.0')
-                ov_val = float(ov_str.replace(',', '.')) if ov_str and ov_str != '-' else 0.0
-                un_val = float(un_str.replace(',', '.')) if un_str and un_str != '-' else 0.0
-            except:
-                ov_val, un_val = 0.0, 0.0
-            
             # Final probabilities are the (optionally calibrated) model output.
             # The HeuristicAdjuster rule layer that used to post-process them
             # (league draw shrinkage + cap, rank / form / heating boosts, a

@@ -7,7 +7,12 @@ import json
 import os
 import gc
 from data_loader import DataLoader
-from feature_engineering import FeatureEngineer, H2H_FEATURES
+from feature_engineering import FeatureEngineer, H2H_FEATURES, OU_PRICE_FEATURE
+
+# Features that are legitimately missing for some rows rather than absent by
+# accident, so `_training_rows` keeps those rows: the H2H averages (no prior
+# meeting) and the O/U price (extra leagues publish none).
+NULLABLE_FEATURES = frozenset(H2H_FEATURES) | {OU_PRICE_FEATURE}
 from model_registry import get_spec, save_meta
 import feature_engineering
 print(f"DEBUG: Loaded feature_engineering from {feature_engineering.__file__}")
@@ -249,12 +254,16 @@ class ModelTrainer:
     def _training_rows(self, df, features, target):
         """Rows usable for fitting `features` against `target`.
 
-        Requires every feature EXCEPT the h2h block, whose averages are
-        legitimately NaN for a first-ever meeting between two teams.
+        Requires every feature EXCEPT those in NULLABLE_FEATURES: the h2h
+        block, whose averages are legitimately NaN for a first-ever meeting
+        between two teams, and IP_Over, which is NaN for every league that
+        publishes no O/U odds.
 
-        Currently inert, since the h2h columns are not in `common_features`
-        (2026-09-18 — no measured edge). It is kept because it is the guard
-        that makes re-adding them safe: when they were in the list, dropping
+        For IP_Over this is load-bearing: requiring it would drop about 36%
+        of the 2012+ rows, every extra league among them, while those leagues
+        are still served. The h2h columns are not in `common_features`
+        (2026-09-18 — no measured edge), so for them it is the guard that
+        makes re-adding them safe: when they were in the list, dropping
         on them cost 2,071 rows, 14.7% of the training set, and biased what
         remained toward long-established pairings. XGBoost learns a split
         direction for NaN natively, so the rows stay. The same exemption
@@ -264,7 +273,7 @@ class ModelTrainer:
         Mirrored by `dropna_on` in scripts/experiment_odds_free.oof_predictions,
         so the experiment scores the row set production would actually train on.
         """
-        required = [f for f in features if f not in H2H_FEATURES]
+        required = [f for f in features if f not in NULLABLE_FEATURES]
         return df.dropna(subset=required + [target]).copy()
 
     def train_1x2(self, df):
@@ -391,7 +400,10 @@ class ModelTrainer:
         # and tuned params (XGBoost) or its own pipeline (GLM baseline).
         spec = get_spec('ou', self.ou_family)
 
-        features = ['B365H', 'B365D', 'B365A', 'H_form_ou', 'A_form_ou'] + self.common_features
+        # OU_PRICE_FEATURE: the devigged O/U 2.5 price (2026-12-06). O/U only;
+        # the 1X2 head's list is unchanged.
+        features = ['B365H', 'B365D', 'B365A', 'H_form_ou', 'A_form_ou',
+                    OU_PRICE_FEATURE] + self.common_features
         features = list(dict.fromkeys(features))
         if not spec.uses_categorical and 'league_cat' in features:
             features = [f for f in features if f != 'league_cat']

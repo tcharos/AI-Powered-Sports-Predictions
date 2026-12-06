@@ -22,6 +22,40 @@ warnings.simplefilter(action='ignore', category=FutureWarning)
 # heuristic references them. Keep it.
 FORM_WINDOWS = ((5, ''), (10, '_l10'), (15, '_l15'))
 
+# The O/U 2.5 market price, as a feature for the O/U head (2026-12-06).
+#
+# Until then the O/U head saw the 1X2 odds but never the O/U line itself, and
+# scored worse than that line live (+0.008 nats/match after the 1X2 IP fix).
+# `IP_Over` is P(Over 2.5) proportionally devigged from ONE book's two prices.
+# Devigged rather than raw 1/odds (unlike IP_H/D/A) because the training
+# sources below and the serve-time Flashscore price carry different margins,
+# and devigging takes that scale shift out of the feature.
+#
+# Training takes the first source with both prices, row by row. Opening prices
+# only: football-data's closing columns are sharper than anything available
+# when the slate is predicted the night before. Extra leagues publish no O/U
+# odds, so the column is NaN there (about 36% of 2012+ rows) and is exempt
+# from `ModelTrainer._training_rows`' dropna, like the H2H block; XGBoost
+# learns a direction for NaN. At serve time every league has a Flashscore
+# price. Measured by scripts/experiment_ou_price.py.
+OU_PRICE_SOURCES = (('B365>2.5', 'B365<2.5'), ('Avg>2.5', 'Avg<2.5'), ('BbAv>2.5', 'BbAv<2.5'))
+OU_PRICE_FEATURE = 'IP_Over'
+
+
+def implied_over(over, under):
+    """Devigged P(Over 2.5) from one book's Over/Under 2.5 prices.
+
+    Shared by training (vectorised over columns) and serving (scalars), so the
+    two cannot drift. NaN wherever either price is missing, non-numeric or not
+    a real decimal price (<= 1).
+    """
+    o = pd.to_numeric(pd.Series(np.atleast_1d(over), dtype=object), errors='coerce').to_numpy(float)
+    u = pd.to_numeric(pd.Series(np.atleast_1d(under), dtype=object), errors='coerce').to_numpy(float)
+    ok = (o > 1) & (u > 1)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        p = np.where(ok, (1 / o) / (1 / o + 1 / u), np.nan)
+    return float(p[0]) if np.ndim(over) == 0 else p
+
 # Head-to-head: how many prior meetings between the same two teams feed the
 # h2h_* features. Like FORM_WINDOWS this is the single source of truth for
 # both sides — training builds the columns in `_add_h2h_features`, and
@@ -218,6 +252,12 @@ class FeatureEngineer:
             if col in df.columns:
                 # Avoid division by zero
                 df[f'IP_{col[-1]}'] = 1.0 / df[col].replace(0, np.nan)
+        # O/U head's market anchor; see OU_PRICE_SOURCES.
+        ip_over = pd.Series(np.nan, index=df.index)
+        for o_col, u_col in OU_PRICE_SOURCES:
+            if o_col in df.columns and u_col in df.columns:
+                ip_over = ip_over.fillna(pd.Series(implied_over(df[o_col], df[u_col]), index=df.index))
+        df[OU_PRICE_FEATURE] = ip_over
         return df
 
     def add_rolling_features(self, df: pd.DataFrame, window: int = 5) -> pd.DataFrame:
