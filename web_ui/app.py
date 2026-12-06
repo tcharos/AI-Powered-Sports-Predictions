@@ -5,6 +5,7 @@ import subprocess
 import datetime
 import glob
 import json
+import re
 import shutil
 import sys
 import time
@@ -3316,17 +3317,61 @@ def _day_status(slug, date_str):
     return cell
 
 
-def _day_status_code(cfg, out_dir, slug, date_str):
-
-    n_bets = 0
+def _live_bets(out_dir, date_str):
+    """(non-VOID bets across the date's active + archived slips, whether any
+    slip was unreadable)."""
+    n, unreadable = 0, False
     for path in _dated_files(out_dir, f'bets_{date_str}.json'):
         try:
             with open(path) as f:
                 data = json.load(f)
         except (OSError, ValueError):
+            unreadable = True
             continue
         bets = data if isinstance(data, list) else data.get('bets', [])
-        n_bets += sum(1 for b in bets if str(b.get('status', '')).upper() != 'VOID')
+        n += sum(1 for b in bets if str(b.get('status', '')).upper() != 'VOID')
+    return n, unreadable
+
+
+# Sports whose un-bet past predictions are deleted. NBA is left out: it has no
+# betting flow yet, so every NBA prediction is un-bet and would be deleted.
+_PRUNE_UNBET_SPORTS = ('football', 'euroleague')
+
+
+def _prune_unbet_past_predictions(slugs):
+    """Delete prediction files for past dates that never got a bet, so the
+    grid doesn't keep showing a P for a day that can no longer be bet. A real
+    delete, not an archive, of both the active and history/ copies, since the
+    grid counts archived files. "No bet" means what the grid's B means: no
+    non-VOID bet in any slip. A date with an unreadable slip is kept."""
+    today = datetime.date.today().isoformat()
+    for slug in slugs:
+        cfg = _DAY_STATUS_PATHS.get(slug)
+        if not cfg:
+            continue
+        out_dir = os.path.join(PROJECT_ROOT, cfg['dir'])
+        prefix, ext = cfg['pred'].split('{d}')
+        name_re = re.compile(rf'{re.escape(prefix)}(\d{{4}}-\d{{2}}-\d{{2}})(\.[^.]+)?{re.escape(ext)}')
+        by_date = {}
+        for path in set(_dated_files(out_dir, cfg['pred'].format(d='*'))):
+            m = name_re.fullmatch(os.path.basename(path))
+            if m and m.group(1) < today:
+                by_date.setdefault(m.group(1), []).append(path)
+        for date_str, paths in by_date.items():
+            n_bets, unreadable = _live_bets(out_dir, date_str)
+            if n_bets or unreadable:
+                continue
+            for path in paths:
+                try:
+                    os.remove(path)
+                    print(f"[prune] {slug}: deleted un-bet past predictions {path}")
+                except OSError as e:
+                    print(f"[prune] {slug}: could not delete {path}: {e}")
+
+
+def _day_status_code(cfg, out_dir, slug, date_str):
+
+    n_bets, _ = _live_bets(out_dir, date_str)
 
     n_pred, pred_file = 0, False
     for path in _dated_files(out_dir, cfg['pred'].format(d=date_str)):
@@ -3375,6 +3420,7 @@ def _day_status_grid(days=5, lookback=7):
     is blank / N/A, is hidden."""
     today = datetime.date.today()
     sports = [s for s in SPORTS if s.get('active')]
+    _prune_unbet_past_predictions(_PRUNE_UNBET_SPORTS)
     rows = []
     for i in range(-lookback, days):
         d = today + datetime.timedelta(days=i)
