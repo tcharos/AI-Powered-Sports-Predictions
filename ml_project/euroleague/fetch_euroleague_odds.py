@@ -135,15 +135,30 @@ MIN_DECIMAL_ODDS = 1.01     # a decimal price is never <= 1
 MAX_DECIMAL_ODDS = 1000.0
 MIN_TOTAL_LINE = 100.0      # basketball totals sit ~120-230; a rank never does
 MAX_TOTAL_LINE = 280.0
+# A bookmaker never prices its own two-way market as an arbitrage, so for one
+# row 1/home + 1/away (or 1/over + 1/under) is always >= 1. The price bounds
+# above do not catch standings numbers that happen to look like prices: on
+# 2026-11-03/04 and 2026-12-09, 16 EuroCup odds tabs failed to render and every
+# moneyline row came from the standings table ("book" = a team name, "odds" =
+# rank / games played, e.g. 2.0 v 5.0). Those rows sum to 0.27-0.70; real books
+# measured 1.045 or more across 1,246 rows. 39 bets were settled at those
+# phantom prices before this check existed (audit 2026-12-06).
+MIN_BOOK_OVERROUND = 1.0
+
+
+def _overround_ok(prices) -> bool:
+    return sum(1.0 / v for v in prices) >= MIN_BOOK_OVERROUND
 
 
 def _valid_ml(n) -> bool:
-    return all(MIN_DECIMAL_ODDS <= v <= MAX_DECIMAL_ODDS for v in n)
+    return (all(MIN_DECIMAL_ODDS <= v <= MAX_DECIMAL_ODDS for v in n)
+            and _overround_ok(n))
 
 
 def _valid_total(n) -> bool:
     return (MIN_TOTAL_LINE <= n[0] <= MAX_TOTAL_LINE
-            and all(MIN_DECIMAL_ODDS <= v <= MAX_DECIMAL_ODDS for v in n[1:]))
+            and all(MIN_DECIMAL_ODDS <= v <= MAX_DECIMAL_ODDS for v in n[1:])
+            and _overround_ok(n[1:]))
 
 
 def _scrape_market(page, url: str, n_cols: int, validator=None):
