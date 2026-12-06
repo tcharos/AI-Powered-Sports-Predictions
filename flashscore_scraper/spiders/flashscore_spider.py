@@ -11,6 +11,11 @@ import os
 SCRAPE_STATS_DIR = "logs"
 SCRAPE_STATS_FILE = "last_scrape_stats.json"
 
+# Match-page status texts (upper-cased, substring match) that mean the score is
+# final. Verification settles only these. "Awarded" is deliberately absent: a
+# walkover is usually voided by bookmakers, so it is left OPEN for a manual call.
+FINAL_STATUSES = ("FINISHED", "AFTER PENALTIES", "AFTER EXTRA TIME", "AFTER ET", "AFTER PEN")
+
 
 class FlashscoreSpider(scrapy.Spider):
     name = "flashscore"
@@ -807,11 +812,20 @@ class FlashscoreSpider(scrapy.Spider):
                         extractStat('Red cards', 'red_cards');
                         extractStat('Fouls', 'fouls');
                         
+                        // '0-0' is only a display fallback for live mode. Whether a
+                        // real score was on the page is reported separately in
+                        // score_found, because verification must never read the
+                        // fallback as a final score (it settled unrendered pages as
+                        // 0-0 — see the verification branch below).
                         let scores = document.querySelector('.detailScore__wrapper')?.innerText || '0-0';
-                        scores = scores.replace(/\n/g, '').replace(/\s+/g, '').replace(/-/g, '-'); 
+                        scores = scores.replace(/\n/g, '').replace(/\s+/g, '').replace(/-/g, '-');
                         const hScore = document.querySelector('.detailScore__wrapper span:nth-child(1)')?.innerText;
                         const aScore = document.querySelector('.detailScore__wrapper span:nth-child(3)')?.innerText;
                         if(hScore && aScore) scores = hScore + "-" + aScore;
+                        const scoreFound = /^\d+$/.test((hScore || '').trim()) && /^\d+$/.test((aScore || '').trim());
+                        const statusText = (document.querySelector('.fixedHeaderDuel__detailStatus')?.innerText
+                                         || document.querySelector('.detailScore__status')?.innerText
+                                         || '').trim();
                         
                         // The live match minute/status lives in .event__stage--block
                         // (e.g. "67'", "45+2'", "Half Time", "Finished"). Use it as
@@ -851,7 +865,8 @@ class FlashscoreSpider(scrapy.Spider):
                         }
 
                         
-                        return { score: scores, time: time, stats: stats, is_second_half: is2nd };
+                        return { score: scores, time: time, stats: stats, is_second_half: is2nd,
+                                 score_found: scoreFound, status: statusText };
                     }
                 """)
                 
@@ -904,12 +919,31 @@ class FlashscoreSpider(scrapy.Spider):
                 
                 # VERIFICATION MODE: Yield standard item for evaluation
                 if self.mode == 'verification':
+                     # Only a finished match with a rendered score is a result.
+                     # Anything else (page not rendered, not started, live,
+                     # postponed, abandoned) yields nothing, so its bets stay
+                     # OPEN for a later run or a manual void. Before this guard a
+                     # missing score element fell back to '0-0' and was settled
+                     # as a final score: 5 of 1,781 checked matches, 7 bets
+                     # wrongly LOST (audit 2026-12-06).
+                     status_up = str(data.get('status', '')).upper()
+                     finished = any(s in status_up for s in FINAL_STATUSES)
+                     if not (data.get('score_found') and finished):
+                         self.logger.warning(
+                             f"Verification: no final result for {match_id} "
+                             f"(status={data.get('status')!r}, score_found={data.get('score_found')}) "
+                             f"— not yielded; its bets stay OPEN")
+                         continue
                      try:
                          # Extract teams for confirmation (optional but good)
+                         # Scope each name to its side of the duel header. The old
+                         # unscoped selectors matched the home name twice, so every
+                         # results_*.json carried home == away (cosmetic: settlement
+                         # joins on match_id).
                          teams = await page.evaluate("""() => {
-                             const h = document.querySelector('.participant__participantName--home')?.innerText || 
+                             const h = document.querySelector('.duelParticipant__home .participant__participantName')?.innerText ||
                                        document.querySelector('.participant__participantName')?.innerText || "Home";
-                             const a = document.querySelector('.participant__participantName--away')?.innerText || 
+                             const a = document.querySelector('.duelParticipant__away .participant__participantName')?.innerText ||
                                        document.querySelectorAll('.participant__participantName')[1]?.innerText || "Away";
                              return [h, a];
                          }""")
